@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+VERSION="1.0"
+
+tool_dir="$HOME/.icewmbg-changer"
+
+config_file="${tool_dir}/CONFIG"
+prefoverride="$HOME/.icewm/prefoverride"
+
+config_options=("[backgrounds-dir]" "[background]" "[placeholder]" "[scaling]")
+
+# shellcheck disable=SC2034
+{
+	backgrounds_path=""
+	placeholder_file=""
+	background_file=""
+	scaling=""
+}
+
+variable_names=("backgrounds_path" "background_file" "placeholder_file" "scaling")
+
+read_assign() {
+
+	while read -r config_reader; do
+
+		regex='"(.*)"'
+
+		if [[ ! $config_reader == "$2"* ]]; then
+			continue
+		fi
+
+		if [[ ! $config_reader =~ $regex ]]; then
+			echo "$2 exists, however it has no value assigned."
+			continue
+		fi
+
+		local -n target="$3"
+		# shellcheck disable=SC2034
+		target="${BASH_REMATCH[1]}"
+
+	done <"$1"
+}
+
+for ((i = 0; i < ${#config_options[*]}; i++)); do
+	read_assign "$config_file" "${config_options[$i]}" "${variable_names[$i]}"
+done
+
+if [ "$#" -gt 0 ]; then
+	if [ "$1" == "--version" ] || [ "$1" == "-v" ]; then
+		printf "icewmbg-changer %s
+
+License: \e[4m\e]8;;https://github.com/ralkinvx/icewmbg-changer/blob/main/LICENSE\e\\GNU General Public License version 3\e]8;;\e\\\\\e[24m
+Copyright (c) 2026 Ralkin\n" $VERSION
+	elif [ "$1" == "--current-background" ] || [ "$1" == "-bg" ]; then
+		if [ -e "$tool_dir/PLACEHOLDER" ]; then
+			printf "Current background is PLACEHOLDER.\n"
+			printf "%s\n" "$backgrounds_path/$placeholder_file"
+		elif [ -e "$tool_dir/BACKGROUND" ]; then
+			printf "Current background is BACKGROUND.\n"
+			printf "%s\n" "$backgrounds_path/$background_file"
+		elif [ -e "$tool_dir/IN_PROGRESS" ]; then
+			printf "Currently another icewmbg-changer is changing the background.\n"
+		else
+			printf "Current background cannot be identified.\n"
+		fi
+	elif [ "$1" == "--help" ] || [ "$1" == "-h" ]; then
+		printf "icewmbg-changer %s
+
+A simple tool that allows you to change between two desktop background images with a keybind using \"prefoverride\" in IceWM.
+When it is run without any option, it changes the background image and reloads icewmbg.
+
+OPTIONS:
+  \033[1m-v, --version\033[0m
+	display version information and exit.
+  \033[1m-h, --help\033[0m
+	display this help and exit.
+  \033[1m-bg --current-background\033[0m
+	display which background is currently shown with its file path and exit.
+	
+License: \e[4m\e]8;;https://github.com/ralkinvx/icewmbg-changer/blob/main/LICENSE\e\\GNU General Public License version 3\e]8;;\e\\\\\e[24m
+Copyright (c) 2026 Ralkin\n" $VERSION
+	else
+		icewmbg-changer --help
+	fi
+	exit
+fi
+
+prefoverride_modifier() {
+
+	temp_prefoverride=$(mktemp "$prefoverride"-XXXXX)	
+	bg_setting_found=0
+
+	while read -r prefoverride_reader || [[ -n $prefoverride_reader ]]; do
+		if [[ "${prefoverride_reader%\=*}" == "${1}" ]]; then
+			printf '%s\n' "$2" >>"$temp_prefoverride"
+			bg_setting_found=1
+			continue
+		fi
+		printf '%s\n' "$prefoverride_reader" >>"$temp_prefoverride"
+	done <"$prefoverride"
+
+	if [ "$bg_setting_found" == 0 ]; then
+		printf '%s\n' "$2" >>"$temp_prefoverride"
+	fi
+
+	mv "$temp_prefoverride" "$prefoverride"
+}
+
+if [ -s "$prefoverride" ]; then
+	if [ ! -s "${prefoverride}.bak" ]; then
+		cp "$prefoverride" "$prefoverride".bak
+	fi
+else
+	touch "$prefoverride"
+fi
+
+is_prefoverride_empty=0
+
+if [ -f "$tool_dir/BACKGROUND" ] && [ -f "$tool_dir/PLACEHOLDER" ] && [ -f "$tool_dir/IN_PROGRESS" ]; then
+	echo "There are multiple status files. Delete either BACKGROUND or PLACEHOLDER in $tool_dir"
+	return
+fi
+
+if [[ ! -s $prefoverride ]]; then
+	is_prefoverride_empty=1
+fi
+
+if [ "$scaling" == "true" ] || [ -z "$scaling" ]; then
+	prefoverride_modifier "DesktopBackgroundScaled" "DesktopBackgroundScaled=1"
+else
+	prefoverride_modifier "DesktopBackgroundScaled" "DesktopBackgroundScaled=0"
+fi
+
+if [ -f "$tool_dir/PLACEHOLDER" ]; then
+	mv "$tool_dir/PLACEHOLDER" "$tool_dir/IN_PROGRESS"
+	if [ "$is_prefoverride_empty" == 1 ]; then
+		printf '%s\n' "DesktopBackgroundImage=\"$backgrounds_path/$placeholder_file\"" >>"$temp_prefoverride"
+	else
+		prefoverride_modifier "DesktopBackgroundImage" "DesktopBackgroundImage=\"$backgrounds_path/$background_file\""
+	fi
+	mv "$tool_dir/IN_PROGRESS" "$tool_dir/BACKGROUND"
+
+elif [ -f "$tool_dir/BACKGROUND" ]; then
+	mv "$tool_dir/BACKGROUND" "$tool_dir/IN_PROGRESS"
+	if [ "$is_prefoverride_empty" == 1 ]; then
+		echo "prefoverride is empty"
+		printf '%s\n' "DesktopBackgroundImage=\"$backgrounds_path/$background_file\"" >>"$temp_prefoverride"
+	else
+		prefoverride_modifier "DesktopBackgroundImage" "DesktopBackgroundImage=\"$backgrounds_path/$placeholder_file\""
+	fi
+	mv "$tool_dir/IN_PROGRESS" "$tool_dir/PLACEHOLDER"
+
+elif [ -f "$tool_dir/IN_PROGRESS" ]; then
+	echo "Background change is already in progress, waiting for icewmbg to restart."
+else
+	echo "Unknown error"
+fi
+
+icewmbg -r
